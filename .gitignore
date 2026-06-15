@@ -1,0 +1,7 @@
+/target/
+*.pdb
+Cargo.lock
+.env
+.env.*
+/output/
+*.debug.png

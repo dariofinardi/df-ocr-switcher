@@ -1,0 +1,52 @@
+[package]
+name        = "df-ocr-switcher"
+version     = "0.1.0"
+edition     = "2021"
+description = "Document OCR pipeline in pure Rust: scanned PDF / multi-page TIFF / image → Markdown. PaddleOCR PP-OCRv6 and Tesseract 5.5 as interchangeable engines, PP-DocLayoutV3 layout for both."
+license     = "MIT"
+authors     = ["Dario Finardi <df@dariofinardi.it>"]
+repository  = "https://github.com/dariofinardi/df-ocr-switcher"
+homepage    = "https://github.com/dariofinardi/df-ocr-switcher"
+documentation = "https://docs.rs/df-ocr-switcher"
+readme      = "README.md"
+keywords    = ["ocr", "paddleocr", "tesseract", "document", "markdown"]
+categories  = ["computer-vision", "text-processing"]
+exclude     = ["tests/", ".env", ".env.*"]
+
+[dependencies]
+# ─── OCR core ────────────────────────────────────────────────────────────────
+# path = usato in sviluppo locale; version = usato da crates.io downstream
+ppocr-rs   = { version = "0.7.3", path = "../df-ppocr-rs" }
+# ort: stessa versione pinned di ppocr-rs (load-dynamic → DLL via ORT_DYLIB_PATH)
+ort        = { version = "=2.0.0-rc.9", default-features = false, features = ["load-dynamic"] }
+
+# ─── Immagini ─────────────────────────────────────────────────────────────────
+image      = "0.25"
+tiff       = "0.10"
+
+# ─── Errori + serializzazione ─────────────────────────────────────────────────
+thiserror  = "2"
+serde      = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# ─── Engine Tesseract (opt-in: --features tesseract-engine) ──────────────────
+tesseract5-rs = { version = "0.1.4", path = "../df-Tesseract/tesseract5-rs", optional = true }
+
+# ─── Output PDF searchable (opt-in) ──────────────────────────────────────────
+# Feature: searchable-pdf.  Aggiunge text layer invisibile sopra le pagine.
+lopdf = { version = "0.34", optional = true }
+
+[dev-dependencies]
+anyhow = "1"
+
+[[bin]]
+name = "ocr-doc"
+path = "src/bin/ocr_doc.rs"
+
+[features]
+default          = []
+# Abilita engine Tesseract (text recognition via tesseract5-rs FFI).
+# Layout e orientamento rimangono sempre su ppocr-rs.
+tesseract-engine = ["dep:tesseract5-rs"]
+# Abilita output searchable PDF (lopdf text layer).
+searchable-pdf   = ["dep:lopdf"]
