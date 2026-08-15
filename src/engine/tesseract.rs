@@ -139,6 +139,9 @@ impl OcrEngine for TesseractEngine {
             let bw = bw.min(w - bx);
             let bh = bh.min(h - by);
 
+            // psm 6: il ritaglio E' gia' un blocco uniforme, l'analisi di
+            // pagina qui non serve e puo' solo spezzarlo.
+            let _ = self.engine.set_psm(6);
             let crop = image::imageops::crop_imm(&upright, bx, by, bw, bh).to_image();
             let out = match self.engine.recognize(
                 crop.as_raw(), bw as i32, bh as i32, 3, (bw * 3) as i32,
@@ -165,7 +168,15 @@ impl OcrEngine for TesseractEngine {
             }
         }
 
-        // Recupero del testo fuori dalle regioni.
+        let lette: std::collections::HashSet<String> = lines.iter()
+            .flat_map(|l| l.text.split_whitespace())
+            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
+            .filter(|w| w.chars().count() >= 3)
+            .collect();
+
+        // Recupero del testo fuori dalle regioni: qui la pagina e' intera
+        // e serve davvero l'analisi di layout di Tesseract, quindi psm 3.
+        let _ = self.engine.set_psm(3);
         let out = self.engine.recognize(
             upright.as_raw(),
             w as i32, h as i32,
@@ -189,23 +200,23 @@ impl OcrEngine for TesseractEngine {
         let hierarchy = out.hierarchy.unwrap_or_default();
         for line in hierarchy.iter_lines() {
             if line.text.trim().is_empty() { continue; }
-            // Il criterio è la SOVRAPPOSIZIONE, non il centro. Una riga che
-            // Tesseract ha costruito attraversando due colonne ha il centro
-            // nella gronda, cioè fuori da ogni regione: guardando solo il
-            // centro la si sarebbe tenuta, e sarebbe rientrata nel
-            // documento proprio nella forma fusa che il ritaglio per
-            // regione serviva a evitare. Misurando invece quanta parte
-            // della riga cade dentro le regioni, quella riga risulta
-            // coperta quasi per intero e viene scartata.
-            let lb_area = ((line.bbox.right - line.bbox.left).max(0) as i64)
-                        * ((line.bbox.bottom - line.bbox.top).max(0) as i64);
-            let mut coperta: i64 = 0;
-            for r in &layout_boxes_raw {
-                let x = ((line.bbox.right.min(r.xmax() as i32)) - (line.bbox.left.max(r.xmin() as i32))).max(0) as i64;
-                let y = ((line.bbox.bottom.min(r.ymax() as i32)) - (line.bbox.top.max(r.ymin() as i32))).max(0) as i64;
-                coperta += x * y;
-            }
-            if lb_area > 0 && coperta * 2 >= lb_area { continue; }
+            // Si scarta una riga solo se il suo CONTENUTO è già stato
+            // letto dalle regioni. Il criterio è sulle parole, non sulla
+            // geometria, e la differenza è sostanziale:
+            //
+            // - un criterio geometrico ("la riga è coperta dalle regioni")
+            //   butterebbe via anche il testo di una zona che il layout ha
+            //   sì incluso in un riquadro, ma da cui il ritaglio non ha
+            //   estratto nulla. Il testo esisteva e sparirebbe;
+            // - un criterio sul contenuto scarta la riga fusa fra due
+            //   colonne, perché tutte le sue parole si ritrovano nelle
+            //   righe già lette una colonna per volta, e tiene invece la
+            //   riga di una zona che il layout non ha riconosciuto, perché
+            //   le sue parole non le ha ancora nessuno.
+            //
+            // Il layout può sbagliare o non riconoscere una zona: quando
+            // succede, il testo letto da Tesseract deve restare.
+            if parole_gia_lette(&line.text, &lette) { continue; }
             lines.push(RecognizedLine {
                 text:       line.text.clone(),
                 bbox:       to_core_bbox(&line.bbox),
@@ -317,4 +328,111 @@ fn dedup_righe_sovrapposte(lines: &mut Vec<RecognizedLine>) {
         }
     }
     *lines = tenute;
+}
+
+/// Vero se il contenuto della riga è già stato letto dalle regioni.
+///
+/// Confronta le parole, non i rettangoli, ed è una scelta che decide se
+/// del testo sopravvive o sparisce:
+///
+/// - la riga che Tesseract ha costruito **fondendo due colonne** ha tutte
+///   le sue parole già presenti fra quelle lette una colonna per volta →
+///   è ridondante e va scartata, altrimenti il testo fuso rientra dalla
+///   finestra;
+/// - la riga di una zona che il **layout non ha riconosciuto** contiene
+///   parole che nessuno ha ancora letto → va tenuta, anche se
+///   geometricamente ricade dentro o vicino a un riquadro.
+///
+/// La soglia non è al 100%: l'OCR sullo stesso testo, letto una volta a
+/// pagina intera e una volta nel ritaglio, produce quasi sempre qualche
+/// parola diversa. Chiedere l'identità perfetta lascerebbe passare i
+/// doppioni; chiedere troppo poco cancellerebbe righe nuove che citano
+/// parole già viste. Quattro parole su cinque è la soglia scelta.
+///
+/// Le parole sotto i tre caratteri sono ignorate: articoli e preposizioni
+/// compaiono ovunque e renderebbero "già letta" qualunque riga.
+fn parole_gia_lette(testo: &str, lette: &std::collections::HashSet<String>) -> bool {
+    let parole: Vec<String> = testo.split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
+        .filter(|w| w.chars().count() >= 3)
+        .collect();
+    if parole.is_empty() {
+        // Solo simboli o parole cortissime: non c'è contenuto da salvare e
+        // nemmeno da valutare. Si tiene, costa nulla.
+        return false;
+    }
+    let note = parole.iter().filter(|w| lette.contains(*w)).count();
+    note * 5 >= parole.len() * 4
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn insieme(parole: &[&str]) -> HashSet<String> {
+        parole.iter().map(|w| w.to_lowercase()).collect()
+    }
+
+    /// Il caso che il ritaglio per regione serve a risolvere: la riga fusa
+    /// fra due colonne va scartata, perché le sue parole sono già state
+    /// lette correttamente una colonna per volta.
+    #[test]
+    fn la_riga_fusa_fra_due_colonne_e_ridondante() {
+        let lette = insieme(&[
+            "capabilities", "real-time", "web", "search", "integrated", "protocols",
+            "white-on-white", "text", "while", "remaining", "fully", "visible",
+        ]);
+        let fusa = "capabilities of real-time web search and integrated with protocols \
+                    white-on-white text) while remaining fully visible";
+        assert!(parole_gia_lette(fusa, &lette),
+            "la riga fusa contiene solo parole già lette: va scartata");
+    }
+
+    /// **Il vincolo che protegge il testo.** Se il layout non riconosce una
+    /// zona, quello che Tesseract ci legge non deve andare perso — anche
+    /// se la riga sta geometricamente vicino, o dentro, un riquadro.
+    #[test]
+    fn il_testo_di_una_zona_non_riconosciuta_non_si_butta() {
+        let lette = insieme(&["capabilities", "real-time", "web", "search"]);
+        let nuova = "Il paziente Mario Rossi presenta una diagnosi di fibrillazione atriale";
+        assert!(!parole_gia_lette(nuova, &lette),
+            "parole mai lette prima: la riga va tenuta");
+    }
+
+    /// Una riga in parte nota e in parte nuova va tenuta: contiene
+    /// informazione che altrimenti sparirebbe.
+    #[test]
+    fn una_riga_solo_parzialmente_nota_si_tiene() {
+        let lette = insieme(&["capabilities", "real-time", "web", "search"]);
+        let mista = "capabilities real-time web search codice fiscale RSSMRA80A01H501U residenza Milano";
+        assert!(!parole_gia_lette(mista, &lette),
+            "meno di quattro parole su cinque erano note: si tiene");
+    }
+
+    /// L'OCR ripetuto sullo stesso testo produce qualche parola diversa:
+    /// pretendere l'identità perfetta lascerebbe passare i doppioni.
+    #[test]
+    fn tollera_le_differenze_di_riconoscimento() {
+        // L'insieme contiene ciò che la lettura per regione ha prodotto
+        // sullo STESSO testo: quindi anche le parole comuni.
+        let lette = insieme(&[
+            "the", "instructions", "these", "adversarial", "prompts", "can",
+            "even", "made", "invisible", "innocuous", "human", "observers",
+        ]);
+        // Una parola letta male su dodici: resta un doppione.
+        let quasi = "the instructions These adversarial prompts can even be made \
+                     invisible or innocuous to human 0bservers";
+        assert!(parole_gia_lette(quasi, &lette),
+            "un errore di lettura non deve trasformare un doppione in testo nuovo");
+    }
+
+    /// Righe fatte solo di simboli o parole cortissime non hanno contenuto
+    /// da valutare: si tengono, costano nulla e non sporcano.
+    #[test]
+    fn le_righe_senza_parole_significative_si_tengono() {
+        let lette = insieme(&["capabilities", "real-time"]);
+        assert!(!parole_gia_lette("— | > .", &lette));
+        assert!(!parole_gia_lette("", &lette));
+    }
 }
