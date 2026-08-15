@@ -13,8 +13,58 @@ Two OCR engines, one interface:
 | **PaddleOCR PP-OCRv6** (default) | [`ppocr-rs`](https://crates.io/crates/ppocr-rs) | _(always on)_ |
 | **Tesseract 5.5** | [`tesseract5-rs`](https://crates.io/crates/tesseract5-rs) | `tesseract-engine` |
 
-Layout analysis (PP-DocLayoutV3) and document-orientation correction are shared by both engines.
-Table structure recognition (SLANet_plus → GFM Markdown) is available in the PaddleOCR path.
+Page orientation, layout analysis (**PP-DocLayoutV3**) and reading-order
+assembly are shared by both engines: swapping the engine changes **only**
+the step that turns pixels into characters. Everything before and after is
+the same code, so the two channels produce the same structure for the same
+page — see [Pipeline](#pipeline).
+
+Table structure recognition (SLANeXt → GFM Markdown) is available in the
+PaddleOCR path.
+
+---
+
+## Pipeline
+
+Every page goes through the same five stages, whichever engine is selected:
+
+```
+① page orientation      PP-LCNet doc-ori → rotate upright (0/90/180/270°)
+② layout analysis       PP-DocLayoutV3 → regions + reading order
+③ text recognition      ← THE ONLY SWAPPABLE STAGE (PP-OCRv6 | Tesseract)
+④ reading-order assembly  lines → regions, XY-Cut, words positioned
+⑤ output                Markdown with semantic markup, or JSON
+```
+
+Stage ② runs **before** ③ on purpose: the layout describes the page, and
+the recognizer only has to read it.
+
+### What the shared assembly guarantees
+
+Stage ④ is `assemble_in_reading_order`, and it holds three properties that
+the engines inherit rather than implement:
+
+1. **No line is ever dropped.** A line whose centroid falls outside every
+   region is attached to the nearest one; if the model found no regions at
+   all, the line still comes out with `layout_idx = -1`. The layout never
+   filters the text — a misclassified region costs you a paragraph out of
+   place, never a paragraph gone. On a document you are about to
+   pseudonymise, a lost line is text nobody will ever inspect.
+2. **Natural reading order.** Primary is the order emitted by the layout
+   model; inside each region lines are re-ordered with XY-Cut, which finds
+   the vertical corridor and reads the left column before the right one.
+   Sorting by `y` alone interleaves columns line by line and produces
+   unusable text — that is what this replaces.
+3. **Words stay positioned.** Each word carries its box on the page and
+   the `layout_idx` of its line, so a consumer can highlight a single word
+   and know whether it sits in a title, a paragraph or a table.
+
+### Writing another engine
+
+Implement `OcrEngine` and return `Vec<RecognizedLine>` — text, box,
+confidence and the words. Feed it to `assemble_in_reading_order` and the
+three guarantees above come for free; there is no ordering logic to
+re-implement, and no way to drift from the other channels.
 
 ---
 
@@ -202,6 +252,13 @@ ocr-doc document.tiff --tables --output result.md
 |---------|---------|-------------|
 | `tesseract-engine` | off | Enable Tesseract 5.5 as alternate OCR engine |
 | `searchable-pdf` | off | Add invisible text layer to PDF output (lopdf) |
+
+### ONNX Runtime version
+
+`ort` is pinned to `=2.0.0-rc.13`, the same exact pin as `ppocr-rs`, and
+requires **ONNX Runtime 1.28**. The pin must match across the two crates:
+the API breaks between release candidates, so a mismatch does not fail at
+runtime — Cargo cannot even resolve the dependency graph.
 
 ---
 
