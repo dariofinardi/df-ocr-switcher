@@ -31,7 +31,7 @@ fn ocr_model_paths() -> OcrModelPaths {
     OcrModelPaths {
         det:  latin.join("det.onnx"),
         rec:  latin.join("rec_latin.onnx"),
-        dict: latin.join("dict_latin.txt"),
+        dict: latin.join("dict_latin.txt"), cls: None,
     }
 }
 

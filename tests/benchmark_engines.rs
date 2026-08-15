@@ -64,7 +64,9 @@ fn layout_model() -> PathBuf {
 fn ocr_model_paths() -> OcrModelPaths {
     let base  = std::env::var("PPOCR_MODELS_DIR").unwrap_or_else(|_| "models/paddleocr".into());
     let latin = PathBuf::from(base).join("latin");
-    OcrModelPaths { det: latin.join("det.onnx"), rec: latin.join("rec_latin.onnx"), dict: latin.join("dict_latin.txt") }
+    OcrModelPaths { det: latin.join("det.onnx"), rec: latin.join("rec_latin.onnx"), dict: latin.join("dict_latin.txt") ,
+        // cls opzionale: questi test non toccano righe capovolte
+        cls: None,}
 }
 
 fn table_model_paths() -> TableModelPaths {

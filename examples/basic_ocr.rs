@@ -66,7 +66,7 @@ fn ocr_model_paths() -> Option<OcrModelPaths> {
     let rec  = latin.join("rec_latin.onnx");
     let dict = latin.join("dict_latin.txt");
     if det.exists() && rec.exists() && dict.exists() {
-        Some(OcrModelPaths { det, rec, dict })
+        Some(OcrModelPaths { det, rec, dict, cls: None })
     } else {
         None  // fallback: ppocr-rs ModelHub auto-download
     }

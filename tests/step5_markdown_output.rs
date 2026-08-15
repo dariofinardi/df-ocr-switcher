@@ -162,6 +162,8 @@ fn ocr_model_paths() -> OcrModelPaths {
         det:  latin.join("det.onnx"),
         rec:  latin.join("rec_latin.onnx"),
         dict: latin.join("dict_latin.txt"),
+        // cls opzionale: questi test non toccano righe capovolte
+        cls: None,
     }
 }
 
