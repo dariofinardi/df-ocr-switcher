@@ -22,48 +22,49 @@ use crate::engine::{OcrBlock, OcrFormula, OcrPageResult, OcrTable};
 pub fn page_to_markdown(result: &OcrPageResult) -> String {
     let mut out = String::new();
 
-    if result.layout_boxes.is_empty() {
-        // Nessun layout: emetti tutto il testo in ordine di blocchi
-        for blk in &result.blocks {
-            push_text(&mut out, blk.text.trim());
-        }
+    // I blocchi arrivano GIÀ in ordine di lettura da
+    // `assemble_in_reading_order`: reading order delle regioni, e dentro
+    // ciascuna l'XY-Cut che separa le colonne.
+    //
+    // Prima qui venivano riordinati per (y, x) dentro ogni regione, e le
+    // regioni ripercorse per reading_order. Era una seconda copia della
+    // stessa logica, con l'aggravante di essere quella sbagliata: su una
+    // regione che copre due colonne l'ordinamento per y le interlaccia
+    // riga per riga, disfacendo esattamente il lavoro fatto a monte.
+    //
+    // Ora l'ordine ricevuto si rispetta e basta: si scorrono i blocchi in
+    // sequenza e si raggruppano quelli **consecutivi** che appartengono
+    // alla stessa regione, per poterli formattare secondo la sua classe
+    // semantica. Un solo punto decide l'ordine, ed è quello condiviso fra
+    // i due canali.
+    if result.blocks.is_empty() {
         return out;
     }
 
-    // ── Layout-aware output ────────────────────────────────────────────────
-    // Costruiamo una mappa layout_idx → blocchi ordinati per Y
-    let mut by_layout: Vec<Vec<&OcrBlock>> = vec![Vec::new(); result.layout_boxes.len()];
-    let mut orphans: Vec<&OcrBlock> = Vec::new();
+    let mut i = 0usize;
+    while i < result.blocks.len() {
+        let idx = result.blocks[i].layout_idx;
 
-    for blk in &result.blocks {
-        if blk.layout_idx >= 0 && (blk.layout_idx as usize) < by_layout.len() {
-            by_layout[blk.layout_idx as usize].push(blk);
-        } else {
-            orphans.push(blk);
+        // Estende la corsa finché la regione non cambia.
+        let mut j = i;
+        while j < result.blocks.len() && result.blocks[j].layout_idx == idx {
+            j += 1;
         }
-    }
+        let gruppo: Vec<&OcrBlock> = result.blocks[i..j].iter().collect();
+        let text = concat_blocks(&gruppo);
+        i = j;
 
-    // Ordina blocchi all'interno di ogni regione per Y poi X
-    for group in &mut by_layout {
-        group.sort_by_key(|b| (b.y1, b.x1));
-    }
+        if text.trim().is_empty() {
+            continue;
+        }
 
-    // ── Emetti ogni regione layout in reading_order ────────────────────────
-    // Costruiamo un vettore ordinato di (reading_order, idx)
-    let mut order: Vec<(i32, usize)> = result.layout_boxes.iter()
-        .enumerate()
-        .map(|(i, lb)| (lb.reading_order, i))
-        .collect();
-    // reading_order == -1 (non disponibile) va in fondo
-    order.sort_by_key(|&(ro, _)| if ro < 0 { i32::MAX } else { ro });
-
-    for (_, idx) in &order {
-        let lb    = &result.layout_boxes[*idx];
-        let group = &by_layout[*idx];
-        if group.is_empty() { continue; }
-
-        let text = concat_blocks(group);
-        if text.trim().is_empty() { continue; }
+        // Orfano, oppure indice fuori range (difensivo: un indice non
+        // valido non deve far sparire il testo, che è il vincolo
+        // principale della pipeline).
+        let Some(lb) = usize::try_from(idx).ok().and_then(|u| result.layout_boxes.get(u)) else {
+            push_text(&mut out, text.trim());
+            continue;
+        };
 
         match lb.semantic {
             SemanticClass::Title => {
@@ -75,24 +76,19 @@ pub fn page_to_markdown(result: &OcrPageResult) -> String {
                 push_text(&mut out, text.trim());
             }
             SemanticClass::Table => {
-                push_table(&mut out, *idx, &result.tables, text.trim());
+                push_table(&mut out, idx as usize, &result.tables, text.trim());
             }
             SemanticClass::Equation => {
-                push_formula(&mut out, *idx, &result.formulas, text.trim());
+                push_formula(&mut out, idx as usize, &result.formulas, text.trim());
             }
             SemanticClass::Figure => {
                 out.push_str("![figure]()\n\n");
             }
             SemanticClass::Header | SemanticClass::Footer => {
-                // skip: non contribuiscono al testo principale
+                // Intestazioni e piè di pagina non entrano nel corpo del
+                // documento: sono ripetizioni per pagina, non contenuto.
             }
         }
-    }
-
-    // ── Orfani (nessuna regione layout assegnata) ──────────────────────────
-    orphans.sort_by_key(|b| (b.y1, b.x1));
-    for blk in orphans {
-        push_text(&mut out, blk.text.trim());
     }
 
     out

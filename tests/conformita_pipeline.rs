@@ -187,3 +187,108 @@ fn senza_layout_il_testo_esce_comunque_in_ordine() {
     assert!(blocks.iter().all(|b| b.layout_idx == -1),
         "senza regioni l'indice è -1, ma il testo c'è tutto");
 }
+
+// ─── L'ordine deve sopravvivere fino all'output ──────────────────────────────
+
+use df_ocr_switcher::{page_to_markdown, OcrLayoutBox, OcrPageResult};
+use ppocr_rs::SemanticClass;
+
+fn pagina(blocks: Vec<df_ocr_switcher::OcrBlock>, boxes: Vec<OcrLayoutBox>) -> OcrPageResult {
+    OcrPageResult {
+        page_angle: 0,
+        page_width: 1000,
+        page_height: 1000,
+        layout_boxes: boxes,
+        blocks,
+        words: vec![],
+        tables: vec![],
+        formulas: vec![],
+    }
+}
+
+fn regione(semantic: SemanticClass, reading_order: i32) -> OcrLayoutBox {
+    OcrLayoutBox {
+        class_name: format!("{semantic:?}"),
+        semantic,
+        x1: 0, y1: 0, x2: 1000, y2: 1000,
+        reading_order,
+    }
+}
+
+/// Il Markdown deve **conservare** l'ordine di lettura deciso a monte.
+///
+/// Serve un test a sé perché l'errore stava proprio qui: i blocchi
+/// arrivavano nell'ordine giusto e l'assemblaggio del Markdown li
+/// riordinava per (y, x), reintroducendo l'interlacciamento delle colonne
+/// che l'XY-Cut aveva appena risolto. Verificare l'ordine dei blocchi non
+/// bastava: il difetto viveva un passo più avanti.
+#[test]
+fn il_markdown_conserva_l_ordine_di_lettura() {
+    let boxes = vec![regione(SemanticClass::Text, 0)];
+    // Ordine di lettura corretto: prima tutta la colonna sinistra.
+    // Le coordinate y sono di proposito "sbagliate" per un ordinamento
+    // ingenuo: se qualcuno riordinasse per y, il risultato si mescolerebbe.
+    let lines = vec![
+        riga("sinistra alta",  10,  10, 400,  40),
+        riga("sinistra media", 10,  60, 400,  90),
+        riga("sinistra bassa", 10, 110, 400, 140),
+        riga("destra alta",   600,  12, 990,  42),
+        riga("destra media",  600,  62, 990,  92),
+    ];
+    let (blocks, _) = assemble_in_reading_order(lines, &[]);
+    // Rietichetta tutti i blocchi sull'unica regione, mantenendo l'ordine.
+    let blocks: Vec<_> = blocks.into_iter()
+        .map(|mut b| { b.layout_idx = 0; b })
+        .collect();
+    let ordine_atteso: Vec<String> = blocks.iter().map(|b| b.text.clone()).collect();
+
+    let md = page_to_markdown(&pagina(blocks, boxes));
+
+    // Il testo della regione viene concatenato: l'ordine delle parole nel
+    // Markdown deve rispecchiare quello dei blocchi in ingresso.
+    let mut cursore = 0usize;
+    for atteso in &ordine_atteso {
+        let pos = md[cursore..].find(atteso.as_str())
+            .unwrap_or_else(|| panic!("«{atteso}» fuori ordine nel Markdown:\n{md}"));
+        cursore += pos + atteso.len();
+    }
+}
+
+/// La classe semantica della regione deve produrre il markup, e questo
+/// vale per **entrambi** i canali: il Markdown lavora sui blocchi e sul
+/// loro `layout_idx`, senza sapere quale riconoscitore li abbia prodotti.
+#[test]
+fn il_markup_dipende_dalla_regione_non_dal_motore() {
+    let boxes = vec![
+        regione(SemanticClass::Title, 0),
+        regione(SemanticClass::Text,  1),
+    ];
+    let mut blocks = Vec::new();
+    let (mut b1, _) = assemble_in_reading_order(vec![riga("Titolo del documento", 10, 10, 500, 50)], &[]);
+    b1[0].layout_idx = 0;
+    blocks.append(&mut b1);
+    let (mut b2, _) = assemble_in_reading_order(vec![riga("Corpo del testo", 10, 100, 500, 130)], &[]);
+    b2[0].layout_idx = 1;
+    blocks.append(&mut b2);
+
+    let md = page_to_markdown(&pagina(blocks, boxes));
+
+    assert!(md.contains("# Titolo del documento"),
+        "la regione Title deve produrre un heading:\n{md}");
+    assert!(md.contains("Corpo del testo") && !md.contains("# Corpo"),
+        "la regione Text resta paragrafo:\n{md}");
+}
+
+/// Un `layout_idx` che non corrisponde a nessuna regione non deve far
+/// sparire il testo: è il vincolo di completezza applicato all'output.
+#[test]
+fn un_indice_di_regione_non_valido_non_perde_testo() {
+    let boxes = vec![regione(SemanticClass::Text, 0)];
+    let (mut blocks, _) = assemble_in_reading_order(
+        vec![riga("testo con indice fuori range", 10, 10, 500, 40)], &[]);
+    blocks[0].layout_idx = 99; // regione inesistente
+
+    let md = page_to_markdown(&pagina(blocks, boxes));
+    assert!(md.contains("testo con indice fuori range"),
+        "il testo deve uscire comunque:\n{md}");
+}
