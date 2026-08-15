@@ -130,9 +130,21 @@ impl OcrEngine for TesseractEngine {
         // della pulizia dell'output.
         let mut lines: Vec<RecognizedLine> = Vec::new();
 
+        // Margine attorno al ritaglio. Il box del layout è a filo del
+        // testo: ritagliando esatto, ascendenti e discendenti dei glifi di
+        // bordo finiscono tagliati e Tesseract li legge male o li scarta.
+        // Otto pixel bastano a includere il glifo intero senza catturare
+        // testo della regione accanto (stessa costante del riferimento
+        // browser, BAND_MARGIN = 8).
+        const MARGINE: u32 = 8;
+
         for lb in &layout_boxes_raw {
-            let (bx, by) = (lb.xmin(), lb.ymin());
-            let (bw, bh) = (lb.xmax().saturating_sub(bx), lb.ymax().saturating_sub(by));
+            let bx = lb.xmin().saturating_sub(MARGINE);
+            let by = lb.ymin().saturating_sub(MARGINE);
+            let (bw, bh) = (
+                (lb.xmax() + MARGINE).saturating_sub(bx),
+                (lb.ymax() + MARGINE).saturating_sub(by),
+            );
             // Regioni degeneri o fuori pagina: saltate qui, il passaggio a
             // pagina intera le recupera comunque se contengono testo.
             if bw < 8 || bh < 8 || bx >= w || by >= h { continue; }

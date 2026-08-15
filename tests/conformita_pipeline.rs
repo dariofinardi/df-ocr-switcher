@@ -292,3 +292,40 @@ fn un_indice_di_regione_non_valido_non_perde_testo() {
     assert!(md.contains("testo con indice fuori range"),
         "il testo deve uscire comunque:\n{md}");
 }
+
+/// Le regioni Header e Footer si EMETTONO, non si scartano.
+///
+/// Lo scarto sembrava ragionevole — ripetizioni per pagina — ma misurato
+/// su una cartella clinica il richiamo crollava all'80%: l'intestazione
+/// conteneva ospedale, indirizzo, telefono e l'identificativo della
+/// cartella. In un flusso di pseudonimizzazione header e footer sono
+/// proprio dove vivono i dati identificativi: un blocco scartato è testo
+/// che nessuno analizzerà mai.
+#[test]
+fn header_e_footer_non_si_scartano() {
+    let boxes = vec![
+        regione(SemanticClass::Header, 0),
+        regione(SemanticClass::Text,   1),
+        regione(SemanticClass::Footer, 2),
+    ];
+    let mut blocks = Vec::new();
+    for (i, testo) in [
+        "Ospedale San Benedetto - Cartella 2024-001",
+        "Il paziente presenta un quadro stabile.",
+        "Via della Repubblica 12, 24031 - tel 035 741200",
+    ].iter().enumerate() {
+        let (mut b, _) = assemble_in_reading_order(
+            vec![riga(testo, 10, 10 + i as i32 * 100, 900, 40 + i as i32 * 100)], &[]);
+        b[0].layout_idx = i as i32;
+        blocks.append(&mut b);
+    }
+
+    let md = page_to_markdown(&pagina(blocks, boxes));
+
+    assert!(md.contains("Cartella 2024-001"),
+        "l'identificativo nell'header deve restare nel documento:\n{md}");
+    assert!(md.contains("tel 035 741200"),
+        "il footer deve restare nel documento:\n{md}");
+    assert!(md.contains("> Ospedale"),
+        "header emesso come citazione, distinto dal corpo:\n{md}");
+}

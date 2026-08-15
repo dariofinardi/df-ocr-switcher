@@ -85,8 +85,19 @@ pub fn page_to_markdown(result: &OcrPageResult) -> String {
                 out.push_str("![figure]()\n\n");
             }
             SemanticClass::Header | SemanticClass::Footer => {
-                // Intestazioni e piè di pagina non entrano nel corpo del
-                // documento: sono ripetizioni per pagina, non contenuto.
+                // Si emettono come citazione, NON si scartano. Lo scarto
+                // sembrava ragionevole — sono ripetizioni per pagina — ma
+                // misurato su una cartella clinica il richiamo crollava
+                // all'80%: nell'intestazione c'erano il nome dell'ospedale,
+                // l'indirizzo, il telefono e l'IDENTIFICATIVO della
+                // cartella. Per un flusso di pseudonimizzazione le regioni
+                // header/footer sono proprio dove vivono i dati
+                // identificativi: buttarle significa che nessuno le
+                // analizzerà mai. Il prefisso `>` conserva la distinzione
+                // visiva senza perdere una parola.
+                out.push_str("> ");
+                out.push_str(text.trim());
+                out.push_str("\n\n");
             }
         }
     }
