@@ -10,7 +10,12 @@ use std::path::PathBuf;
 #[test]
 fn config_default_values() {
     let cfg = PpOcrEngineConfig::default();
-    assert!(cfg.enable_tables,          "enable_tables deve essere true di default");
+    // Le due funzioni costose sono spente di default. Per le tabelle è un
+    // cambio deliberato: i rilevatori di celle sono modelli DETR da ~123 MB
+    // e su CPU costano più di tutto il resto della pagina. La tabella
+    // resta comunque riconosciuta come regione dal layout, quindi il
+    // markup c'è lo stesso — si perde solo la griglia delle celle.
+    assert!(!cfg.enable_tables,          "enable_tables deve essere false di default (costo su CPU)");
     assert!(!cfg.enable_formula_decoder, "enable_formula_decoder deve essere false di default");
     assert!(cfg.table_models.is_none(),  "table_models deve essere None di default");
     assert!(cfg.ori_model.is_none());
@@ -70,7 +75,9 @@ fn config_with_defaults_struct_update() {
         num_threads: 2,
         ..PpOcrEngineConfig::default()
     };
-    assert!(cfg.enable_tables);
+    // I campi non elencati ereditano il default: entrambe le funzioni
+    // costose restano spente finché non le si chiede esplicitamente.
+    assert!(!cfg.enable_tables);
     assert!(!cfg.enable_formula_decoder);
     assert!(cfg.table_models.is_none());
     assert!(matches!(cfg.tier, PpOcrVersion::V6Medium));

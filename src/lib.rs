@@ -36,6 +36,8 @@ pub mod error;
 pub mod input;
 pub mod output;
 pub mod pipeline;
+// Scelta del canale: regola pura, verificabile senza modelli.
+pub mod policy;
 
 pub use engine::{OcrBlock, OcrEngine, OcrFormula, OcrLayoutBox, OcrPageResult, OcrTable, OcrWord};
 // Contratto del riconoscitore + assemblaggio condiviso: sono pubblici
@@ -48,3 +50,4 @@ pub use engine::tesseract::{TesseractEngine, TesseractEngineConfig};
 pub use error::{Error, Result};
 pub use output::markdown::{page_to_markdown, to_markdown};
 pub use pipeline::{DocPipeline, OutputFormat};
+pub use policy::{decide, EngineAvailability, EngineChoice, EngineDecision, NoEngineAvailable, Reason};

@@ -66,6 +66,56 @@ confidence and the words. Feed it to `assemble_in_reading_order` and the
 three guarantees above come for free; there is no ordering logic to
 re-implement, and no way to drift from the other channels.
 
+
+## Choosing the engine
+
+Which engine to use is a rule, not an initialisation detail: get it wrong
+and you either give up accuracy that was available, or — worse — pick an
+engine whose model files are missing and fail with the document already
+open.
+
+```rust
+use df_ocr_switcher::{decide, EngineAvailability, EngineChoice};
+
+let decision = decide(
+    user_choice,                       // Option<EngineChoice> from settings
+    &EngineAvailability {
+        has_accelerator: hw_probe(),   // you detect this; the rule stays pure
+        ppocr_ready:     true,
+        tesseract_ready: true,
+    },
+)?;
+println!("{:?} — {}", decision.engine, decision.reason.describe());
+```
+
+The rules, in order:
+
+1. **An explicit user choice always wins**, if that engine is installed.
+   No attempt to outsmart the person who decided.
+2. If the chosen engine is *not* installed, fall back to the other and say
+   so (`fell_back`) rather than fail — a less accurate OCR beats no OCR,
+   but switching silently hides an installation problem and skews any
+   comparison of results.
+3. With no explicit choice: an accelerator suggests PP-OCRv6 (more
+   accurate, roughly four times slower on CPU); CPU-only suggests
+   Tesseract.
+4. Never suggest an engine whose files are absent.
+
+`decide` is a pure function: no ort, no models, no GPU. Hardware detection
+is injected, so the rule is unit-testable and the same decision can be
+reproduced from a log.
+
+### Table structure is opt-in
+
+`enable_tables` defaults to **false**. The cell detectors are DETR models
+of ~123 MB each — the most expensive architecture on CPU — and on an
+ordinary page they cost more than everything else combined.
+
+This does **not** mean tables are ignored: PP-DocLayoutV3 still classifies
+the region as a table, so the semantic markup and the text inside it are
+there either way. What the flag buys is the internal cell grid, for those
+who need it and have the hardware to pay for it.
+
 ---
 
 ## Installation

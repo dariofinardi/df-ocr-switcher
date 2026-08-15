@@ -57,8 +57,20 @@ pub struct PpOcrEngineConfig {
     pub num_threads: usize,
     /// Path esplicito per SLANeXt table structure. Se `None` tenta ModelHub.
     pub table_models: Option<TableModelPaths>,
-    /// Abilita table structure recognition. Default `true`.
-    /// Se i modelli non sono in cache, la feature viene disabilitata silenziosamente.
+    /// Abilita il riconoscimento della **struttura interna** delle tabelle
+    /// (celle → GFM). Default `false`.
+    ///
+    /// Il default è spento perché il costo non è proporzionato al
+    /// guadagno sulla macchina tipica: i rilevatori di celle sono modelli
+    /// DETR da ~123 MB ciascuno, l'architettura più cara su CPU, e su un
+    /// documento normale aggiungono più tempo di tutto il resto della
+    /// pagina messo insieme.
+    ///
+    /// Va detto che **la tabella viene comunque riconosciuta come
+    /// regione**: PP-DocLayoutV3 la classifica, quindi il markup di tipo
+    /// tabella e il testo contenuto ci sono anche con questo flag spento.
+    /// Ciò che si perde è solo la griglia delle celle. Chi la vuole — e
+    /// ha l'hardware per pagarla — la attiva esplicitamente.
     pub enable_tables: bool,
     /// Abilita il decoder formula (PP-FormulaNet → LaTeX). Default `false`:
     /// il decoder autoregressive è costoso (~3 s/formula su CPU).
@@ -74,7 +86,7 @@ impl Default for PpOcrEngineConfig {
             ocr_models:            None,
             num_threads:           4,
             table_models:          None,
-            enable_tables:         true,
+            enable_tables:         false,
             enable_formula_decoder: false,
         }
     }
