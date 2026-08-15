@@ -105,10 +105,69 @@ impl OcrEngine for TesseractEngine {
         let layout_boxes_raw = layout.analyze(&upright)?;
         let layout_boxes: Vec<OcrLayoutBox> = layout_boxes_raw.iter().map(lb_to_ocr).collect();
 
-        // ── Step 3: Tesseract OCR → TesseractHierarchy ────────────────────
-        let raw = upright.as_raw();
+        // ── Step 3: Tesseract DENTRO ogni gabbia del layout ───────────────
+        //
+        // Non sulla pagina intera. È la differenza fra "usare il layout per
+        // etichettare" e "usare il layout per leggere".
+        //
+        // Con `psm 3` Tesseract fa la propria analisi di pagina, e su un
+        // documento a due colonne costruisce righe che **attraversano la
+        // gronda**: una singola riga contiene la fine di una frase della
+        // colonna sinistra e l'inizio di una della destra. Misurato su un
+        // articolo arXiv a due colonne, l'output era del tipo
+        // «…capabilities of real-time  web search and…  white-on-white
+        // text) while remaining fully visible», con i due flussi fusi.
+        // Nessun raggruppamento a valle può separarli: le righe sono già
+        // sbagliate quando arrivano.
+        //
+        // Ritagliando la regione, Tesseract vede una colonna sola e non ha
+        // modo di sbagliare. Le coordinate tornano poi nello spazio pagina
+        // sommando l'origine del ritaglio.
+        //
+        // Il passaggio finale sull'intera pagina resta necessario per il
+        // testo che NON ricade in nessuna regione: il layout può
+        // sbagliare, e il vincolo che nessuna riga vada persa viene prima
+        // della pulizia dell'output.
+        let mut lines: Vec<RecognizedLine> = Vec::new();
+
+        for lb in &layout_boxes_raw {
+            let (bx, by) = (lb.xmin(), lb.ymin());
+            let (bw, bh) = (lb.xmax().saturating_sub(bx), lb.ymax().saturating_sub(by));
+            // Regioni degeneri o fuori pagina: saltate qui, il passaggio a
+            // pagina intera le recupera comunque se contengono testo.
+            if bw < 8 || bh < 8 || bx >= w || by >= h { continue; }
+            let bw = bw.min(w - bx);
+            let bh = bh.min(h - by);
+
+            let crop = image::imageops::crop_imm(&upright, bx, by, bw, bh).to_image();
+            let out = match self.engine.recognize(
+                crop.as_raw(), bw as i32, bh as i32, 3, (bw * 3) as i32,
+            ) {
+                Ok(o) => o,
+                Err(e) => {
+                    eprintln!("[df-ocr-switcher/tesseract] regione ({bx},{by}) saltata: {e}");
+                    continue;
+                }
+            };
+            let Some(h_reg) = out.hierarchy else { continue };
+            for line in h_reg.iter_lines() {
+                if line.text.trim().is_empty() { continue; }
+                lines.push(RecognizedLine {
+                    text:       line.text.clone(),
+                    bbox:       trasla(&line.bbox, bx as i32, by as i32),
+                    confidence: line.confidence,
+                    words: line.words.iter().map(|wd| RecognizedWord {
+                        text:       wd.text.clone(),
+                        bbox:       trasla(&wd.bbox, bx as i32, by as i32),
+                        confidence: wd.confidence,
+                    }).collect(),
+                });
+            }
+        }
+
+        // Recupero del testo fuori dalle regioni.
         let out = self.engine.recognize(
-            raw,
+            upright.as_raw(),
             w as i32, h as i32,
             3, (w * 3) as i32,
         )?;
@@ -123,9 +182,31 @@ impl OcrEngine for TesseractEngine {
         // che usa il canale PP-OCR: l'ordine di lettura è quello del
         // modello di layout, e dentro ogni regione l'XY-Cut separa le
         // colonne invece di interlacciarle.
+        // Della passata a pagina intera si tengono SOLO le righe il cui
+        // centro non cade in nessuna regione: quelle dentro le regioni
+        // sono già state lette meglio, una colonna per volta, e
+        // riprenderle qui significherebbe duplicare il testo.
         let hierarchy = out.hierarchy.unwrap_or_default();
-        let lines: Vec<RecognizedLine> = hierarchy.iter_lines()
-            .map(|line| RecognizedLine {
+        for line in hierarchy.iter_lines() {
+            if line.text.trim().is_empty() { continue; }
+            // Il criterio è la SOVRAPPOSIZIONE, non il centro. Una riga che
+            // Tesseract ha costruito attraversando due colonne ha il centro
+            // nella gronda, cioè fuori da ogni regione: guardando solo il
+            // centro la si sarebbe tenuta, e sarebbe rientrata nel
+            // documento proprio nella forma fusa che il ritaglio per
+            // regione serviva a evitare. Misurando invece quanta parte
+            // della riga cade dentro le regioni, quella riga risulta
+            // coperta quasi per intero e viene scartata.
+            let lb_area = ((line.bbox.right - line.bbox.left).max(0) as i64)
+                        * ((line.bbox.bottom - line.bbox.top).max(0) as i64);
+            let mut coperta: i64 = 0;
+            for r in &layout_boxes_raw {
+                let x = ((line.bbox.right.min(r.xmax() as i32)) - (line.bbox.left.max(r.xmin() as i32))).max(0) as i64;
+                let y = ((line.bbox.bottom.min(r.ymax() as i32)) - (line.bbox.top.max(r.ymin() as i32))).max(0) as i64;
+                coperta += x * y;
+            }
+            if lb_area > 0 && coperta * 2 >= lb_area { continue; }
+            lines.push(RecognizedLine {
                 text:       line.text.clone(),
                 bbox:       to_core_bbox(&line.bbox),
                 confidence: line.confidence,
@@ -134,8 +215,16 @@ impl OcrEngine for TesseractEngine {
                     bbox:       to_core_bbox(&w.bbox),
                     confidence: w.confidence,
                 }).collect(),
-            })
-            .collect();
+            });
+        }
+
+        // Le regioni di layout possono sovrapporsi — è legittimo, un
+        // riquadro "testo" può stare dentro uno "sezione" — e leggendole
+        // una per una la parte in comune finirebbe due volte nel
+        // documento. Si tolgono i doppioni: stesso testo e rettangoli che
+        // si sovrappongono in modo sostanziale sono la stessa riga letta
+        // due volte, non due righe che dicono la stessa cosa.
+        dedup_righe_sovrapposte(&mut lines);
 
         let (blocks, words) = assemble_in_reading_order(lines, &layout_boxes_raw);
 
@@ -158,6 +247,12 @@ fn rotate_upright(img: &RgbImage, orient: DocOrientation) -> RgbImage {
     }
 }
 
+/// Sposta un BoundingBox dallo spazio del ritaglio a quello della pagina.
+fn trasla(b: &BoundingBox, dx: i32, dy: i32) -> ppocr_rs::core::BoundingBox {
+    ppocr_rs::core::BoundingBox::from_lrtb(
+        b.left + dx, b.top + dy, b.right + dx, b.bottom + dy)
+}
+
 /// BoundingBox di tesseract5-rs -> BoundingBox del nucleo puro, che e' il
 /// tipo su cui operano gli algoritmi condivisi di lettura.
 fn to_core_bbox(b: &BoundingBox) -> ppocr_rs::core::BoundingBox {
@@ -172,4 +267,54 @@ fn lb_to_ocr(lb: &LayoutBox) -> OcrLayoutBox {
         x2: lb.xmax(), y2: lb.ymax(),
         reading_order: lb.reading_order,
     }
+}
+
+/// Rimuove le righe lette più volte perché ricadono in regioni di layout
+/// sovrapposte.
+///
+/// Il criterio è duplice e serve entrambe le parti: **stesso testo** e
+/// **rettangoli sovrapposti**. Il solo testo non basta — un documento può
+/// legittimamente ripetere una riga («Pagina 1 di 2», una voce in due
+/// colonne di una tabella) e cancellarla sarebbe perdere contenuto. La
+/// sola sovrapposizione nemmeno: due righe vicine di testo diverso non
+/// sono un doppione. Insieme, identificano la stessa riga vista due volte.
+///
+/// Fra due doppioni si tiene quello con confidenza maggiore: è la lettura
+/// fatta nel ritaglio che conteneva la riga per intero.
+fn dedup_righe_sovrapposte(lines: &mut Vec<RecognizedLine>) {
+    fn normalizza(s: &str) -> String {
+        s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    }
+    fn sovrapposte(a: &ppocr_rs::core::BoundingBox, b: &ppocr_rs::core::BoundingBox) -> bool {
+        let x = (a.right.min(b.right) - a.left.max(b.left)).max(0) as i64;
+        let y = (a.bottom.min(b.bottom) - a.top.max(b.top)).max(0) as i64;
+        let inter = x * y;
+        if inter == 0 { return false; }
+        let area_a = ((a.right - a.left).max(0) as i64) * ((a.bottom - a.top).max(0) as i64);
+        let area_b = ((b.right - b.left).max(0) as i64) * ((b.bottom - b.top).max(0) as i64);
+        let minore = area_a.min(area_b).max(1);
+        // Metà del rettangolo più piccolo: tollera le differenze di
+        // ritaglio fra una regione e l'altra senza confondere righe
+        // semplicemente adiacenti.
+        inter * 2 >= minore
+    }
+
+    let mut tenute: Vec<RecognizedLine> = Vec::with_capacity(lines.len());
+    for riga in lines.drain(..) {
+        let chiave = normalizza(&riga.text);
+        if chiave.is_empty() { continue; }
+        let mut doppione = None;
+        for (i, t) in tenute.iter().enumerate() {
+            if normalizza(&t.text) == chiave && sovrapposte(&t.bbox, &riga.bbox) {
+                doppione = Some(i);
+                break;
+            }
+        }
+        match doppione {
+            Some(i) if riga.confidence > tenute[i].confidence => { tenute[i] = riga; }
+            Some(_) => {}
+            None    => tenute.push(riga),
+        }
+    }
+    *lines = tenute;
 }
