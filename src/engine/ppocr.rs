@@ -84,7 +84,10 @@ pub struct PpOcrEngineConfig {
 impl Default for PpOcrEngineConfig {
     fn default() -> Self {
         Self {
-            tier:                  PpOcrVersion::V6Tiny,
+            // Medium: e' l'unico tier distribuito dal pacchetto
+            // ocr-paddle-v6, ed e' quello misurato (98,6% richiamo sui
+            // moduli fiscali). Tiny e small restano scelte esplicite.
+            tier:                  PpOcrVersion::V6Medium,
             ori_model:             None,
             ocr_models:            None,
             num_threads:           4,

@@ -51,7 +51,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut format = OutputFormat::Markdown;
     let mut engine_name = "ppocr".to_string();
     let mut output_path: Option<PathBuf> = None;
-    let mut tier_str      = "tiny".to_string();
+    let mut tier_str = "medium".to_string();
     let mut threads       = 4usize;
     let mut enable_tables = false;
     let mut table_dir: Option<PathBuf> = None;
@@ -78,7 +78,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--tier" => {
                 i += 1;
-                tier_str = args.get(i).cloned().unwrap_or("tiny".into());
+                tier_str = args.get(i).cloned().unwrap_or("medium".into());
             }
             "--threads" => {
                 i += 1;
@@ -111,8 +111,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // ── Costruisci engine e pipeline ─────────────────────────────────────────
     let tier = match tier_str.as_str() {
         "small"  => PpOcrVersion::V6Small,
-        "medium" => PpOcrVersion::V6Medium,
-        _        => PpOcrVersion::V6Tiny,
+        "tiny"   => PpOcrVersion::V6Tiny,
+        "small"  => PpOcrVersion::V6Small,
+        _        => PpOcrVersion::V6Medium,
     };
 
     let pipeline_result: Result<DocPipeline, Box<dyn std::error::Error>> = match engine_name.as_str() {

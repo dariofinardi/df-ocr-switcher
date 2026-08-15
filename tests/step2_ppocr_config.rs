@@ -21,7 +21,7 @@ fn config_default_values() {
     assert!(cfg.ori_model.is_none());
     assert!(cfg.ocr_models.is_none());
     assert_eq!(cfg.num_threads, 4);
-    assert!(matches!(cfg.tier, PpOcrVersion::V6Tiny));
+    assert!(matches!(cfg.tier, PpOcrVersion::V6Medium), "il default e' medium: l'unico tier distribuito e misurato");
 }
 
 #[test]
