@@ -16,9 +16,12 @@ exclude     = ["tests/", ".env", ".env.*"]
 [dependencies]
 # ─── OCR core ────────────────────────────────────────────────────────────────
 # path = usato in sviluppo locale; version = usato da crates.io downstream
-ppocr-rs   = { version = "0.7.3", path = "../df-ppocr-rs" }
+ppocr-rs   = { version = "0.8.4", path = "../df-ppocr-rs" }
 # ort: stessa versione pinned di ppocr-rs (load-dynamic → DLL via ORT_DYLIB_PATH)
-ort        = { version = "=2.0.0-rc.9", default-features = false, features = ["load-dynamic"] }
+# Allineato a ppocr-rs: fra le rc l'API di ort cambia in modo
+# incompatibile, quindi i due crate DEVONO condividere lo stesso pin,
+# altrimenti Cargo non riesce nemmeno a risolvere il grafo.
+ort        = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dynamic"] }
 
 # ─── Immagini ─────────────────────────────────────────────────────────────────
 image      = "0.25"

@@ -38,6 +38,10 @@ pub mod output;
 pub mod pipeline;
 
 pub use engine::{OcrBlock, OcrEngine, OcrFormula, OcrLayoutBox, OcrPageResult, OcrTable, OcrWord};
+// Contratto del riconoscitore + assemblaggio condiviso: sono pubblici
+// perche' definiscono la conformita' fra i canali. Un engine nuovo che
+// li usi eredita ordine di lettura e garanzia di non perdere righe.
+pub use engine::{assemble_in_reading_order, RecognizedLine, RecognizedWord};
 pub use engine::ppocr::{OcrModelPaths, PpOcrEngine, PpOcrEngineConfig, TableModelPaths};
 #[cfg(feature = "tesseract-engine")]
 pub use engine::tesseract::{TesseractEngine, TesseractEngineConfig};

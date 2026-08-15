@@ -103,3 +103,114 @@ pub trait OcrEngine: Send {
         layout: &mut LayoutAnalyzer,
     ) -> Result<OcrPageResult>;
 }
+
+// ─── Assemblaggio condiviso (conformità delle due pipeline) ──────────────────
+
+/// Riga di testo prodotta da un riconoscitore, prima dell'assegnazione al
+/// layout. È il **contratto** fra i due engine: qualunque riconoscitore
+/// (PP-OCRv6, Tesseract, o uno futuro) produce questo, e da qui in poi il
+/// trattamento è identico.
+pub struct RecognizedLine {
+    pub text:       String,
+    pub bbox:       ppocr_rs::core::BoundingBox,
+    pub confidence: f32,
+    /// Parole con la loro posizione sulla pagina. Può essere vuoto se il
+    /// riconoscitore lavora solo a livello di riga.
+    pub words:      Vec<RecognizedWord>,
+}
+
+pub struct RecognizedWord {
+    pub text:       String,
+    pub bbox:       ppocr_rs::core::BoundingBox,
+    pub confidence: f32,
+}
+
+/// Assegna le righe alle regioni di layout e le restituisce **in ordine di
+/// lettura**, insieme alle parole posizionate.
+///
+/// # Perché esiste
+///
+/// Prima ogni engine faceva la propria assegnazione: un containment con
+/// ripiego sul box più vicino, ma **senza riordinare nulla**. I blocchi
+/// uscivano nell'ordine nativo del riconoscitore, che su una pagina a due
+/// colonne significa leggere una riga a sinistra, una a destra, e così via.
+/// Il layout serviva solo a etichettare, non a ordinare.
+///
+/// Qui l'assegnazione e l'ordinamento vengono da
+/// [`ppocr_rs::core::layout::associate_lines`], cioè dalla stessa
+/// implementazione per entrambi gli engine. La conformità non è una
+/// convenzione da rispettare in due punti: è una conseguenza del fatto che
+/// il codice è uno solo.
+///
+/// # Garanzie
+///
+/// 1. **Nessuna riga viene persa.** Una riga il cui centroide non cade in
+///    nessuna regione viene assegnata alla più vicina (orphan recovery); se
+///    non esiste alcuna regione, resta con `layout_idx = -1` ma **compare
+///    comunque** nell'output. Il layout non filtra mai il testo: se il
+///    modello sbaglia una regione, il peggio che accade è un paragrafo
+///    fuori posto, mai una riga scomparsa.
+/// 2. **Ordine di lettura naturale.** Primario l'ordine emesso dal modello
+///    (PP-DocLayoutV3 lo fornisce); dentro ogni regione le righe sono
+///    riordinate con XY-Cut, che individua il corridoio verticale e legge
+///    prima la colonna sinistra e poi la destra invece di interlacciarle.
+/// 3. **Le parole seguono la loro riga**, con la posizione sulla pagina e
+///    lo stesso `layout_idx`, così un consumatore può evidenziare la
+///    singola parola sapendo in quale regione semantica si trova.
+pub fn assemble_in_reading_order(
+    lines:        Vec<RecognizedLine>,
+    layout_boxes: &[ppocr_rs::LayoutBox],
+) -> (Vec<OcrBlock>, Vec<OcrWord>) {
+    use ppocr_rs::core::layout::associate_lines;
+
+    let line_boxes: Vec<ppocr_rs::core::BoundingBox> =
+        lines.iter().map(|l| l.bbox).collect();
+    // Il LayoutBox nativo (enum di classi V3) va convertito in quello del
+    // nucleo (model-agnostic) su cui operano gli algoritmi condivisi.
+    let core_boxes: Vec<ppocr_rs::core::layout::LayoutBox> =
+        layout_boxes.iter().map(Into::into).collect();
+    let assoc = associate_lines(&line_boxes, &core_boxes);
+
+    let mut blocks = Vec::with_capacity(lines.len());
+    let mut words  = Vec::new();
+
+    // `assoc.order` è la permutazione in ordine di lettura: si itera quella,
+    // non l'ordine di arrivo dal riconoscitore.
+    for &li in &assoc.order {
+        let line = &lines[li];
+        let layout_idx = assoc.line_to_box[li]
+            .map(|i| i as i32)
+            .unwrap_or(-1);
+
+        let (x1, y1, x2, y2) = bbox_to_u32(&line.bbox);
+        blocks.push(OcrBlock {
+            text: line.text.clone(),
+            x1, y1, x2, y2,
+            confidence: line.confidence,
+            layout_idx,
+        });
+
+        for w in &line.words {
+            let (wx1, wy1, wx2, wy2) = bbox_to_u32(&w.bbox);
+            words.push(OcrWord {
+                text: w.text.clone(),
+                x1: wx1, y1: wy1, x2: wx2, y2: wy2,
+                confidence: w.confidence,
+                layout_idx,
+            });
+        }
+    }
+
+    (blocks, words)
+}
+
+/// `BoundingBox` del nucleo (i32, può essere negativo dopo una rotazione)
+/// → coordinate pagina non negative.
+fn bbox_to_u32(b: &ppocr_rs::core::BoundingBox) -> (u32, u32, u32, u32) {
+    (
+        b.left.max(0)   as u32,
+        b.top.max(0)    as u32,
+        b.right.max(0)  as u32,
+        b.bottom.max(0) as u32,
+    )
+}

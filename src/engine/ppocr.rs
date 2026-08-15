@@ -17,7 +17,10 @@ use ppocr_rs::{
     TableCellBox, TableStructureRecognizer, TextBlockWithLayout,
 };
 
-use crate::engine::{OcrBlock, OcrFormula, OcrLayoutBox, OcrPageResult, OcrTable, OcrWord};
+use crate::engine::{
+    assemble_in_reading_order, OcrFormula, OcrLayoutBox, OcrPageResult, OcrTable,
+    RecognizedLine, RecognizedWord,
+};
 use crate::error::{Error, Result};
 
 use super::OcrEngine;
@@ -167,7 +170,7 @@ impl PpOcrEngine {
 impl OcrEngine for PpOcrEngine {
     fn process_page(&mut self, img: &RgbImage, layout: &mut LayoutAnalyzer) -> Result<OcrPageResult> {
         // ── Step 1: orientamento ──────────────────────────────────────────
-        let (page_angle, upright) = if let Some(clf) = &self.ori {
+        let (page_angle, upright) = if let Some(clf) = self.ori.as_mut() {
             let (orient, _conf) = clf.classify(img)?;
             let degrees = orient.degrees();
             let rotated = rotate_upright(img, orient);
@@ -191,14 +194,14 @@ impl OcrEngine for PpOcrEngine {
         )?;
 
         // ── Step 3: table pipeline ────────────────────────────────────────
-        let tables = if let Some(rec) = &self.table_rec {
+        let tables = if let Some(rec) = self.table_rec.as_mut() {
             extract_tables(&upright, &result.layout_boxes, &result.blocks, rec)
         } else {
             vec![]
         };
 
         // ── Step 4: formula pipeline ──────────────────────────────────────
-        let formulas = if let Some(rec) = &self.formula_rec {
+        let formulas = if let Some(rec) = self.formula_rec.as_mut() {
             extract_formulas(&upright, &result.layout_boxes, rec)
         } else {
             vec![]
@@ -206,7 +209,50 @@ impl OcrEngine for PpOcrEngine {
 
         // ── Step 5: converti in OcrPageResult ────────────────────────────
         let layout_boxes = result.layout_boxes.iter().map(lb_to_ocr).collect();
-        let (blocks, words) = blocks_and_words(&result.blocks);
+        // Stesso assemblaggio del canale Tesseract, e non è una ridondanza:
+        // `detect_with_layout` di ppocr-rs assegna già le regioni, ma
+        // ordina le righe dentro ciascuna solo per centroide y poi x.
+        // Su una regione che copre due colonne — caso frequente quando il
+        // modello emette un box unico — quell'ordine interlaccia le
+        // colonne riga per riga. Passando da qui si applica l'XY-Cut, e
+        // soprattutto i due canali producono lo stesso ordine a parità di
+        // pagina: la conformità è una conseguenza del codice condiviso,
+        // non una convenzione da mantenere in due posti.
+        let lines: Vec<RecognizedLine> = result.blocks.iter()
+            .map(|blk| {
+                let (x1, y1, x2, y2) = aabb(&blk.block.box_points);
+                let bbox = ppocr_rs::core::BoundingBox::from_lrtb(
+                    x1 as i32, y1 as i32, x2 as i32, y2 as i32);
+                // PP-OCR può non emettere le word-box (return_word_box off):
+                // in quel caso la riga vale come parola unica, così un
+                // consumatore trova comunque il testo posizionato.
+                let words = if blk.block.words.is_empty() {
+                    vec![RecognizedWord {
+                        text: blk.block.text.clone(),
+                        bbox,
+                        confidence: blk.block.text_score,
+                    }]
+                } else {
+                    blk.block.words.iter().map(|w| {
+                        let (wx1, wy1, wx2, wy2) = aabb(&w.box_points);
+                        RecognizedWord {
+                            text: w.text.clone(),
+                            bbox: ppocr_rs::core::BoundingBox::from_lrtb(
+                                wx1 as i32, wy1 as i32, wx2 as i32, wy2 as i32),
+                            confidence: w.score,
+                        }
+                    }).collect()
+                };
+                RecognizedLine {
+                    text:       blk.block.text.clone(),
+                    bbox,
+                    confidence: blk.block.text_score,
+                    words,
+                }
+            })
+            .collect();
+
+        let (blocks, words) = assemble_in_reading_order(lines, &result.layout_boxes);
 
         Ok(OcrPageResult {
             page_angle, page_width: w, page_height: h,
@@ -221,7 +267,7 @@ fn extract_tables(
     img:    &RgbImage,
     lbs:    &[LayoutBox],
     blocks: &[TextBlockWithLayout],
-    rec:    &TableStructureRecognizer,
+    rec:    &mut TableStructureRecognizer,
 ) -> Vec<OcrTable> {
     lbs.iter()
         .enumerate()
@@ -324,7 +370,7 @@ fn collect_cell_text(
 fn extract_formulas(
     img:  &RgbImage,
     lbs:  &[LayoutBox],
-    rec:  &FormulaRecognizer,
+    rec:  &mut FormulaRecognizer,
 ) -> Vec<OcrFormula> {
     lbs.iter()
         .enumerate()
@@ -413,44 +459,4 @@ fn lb_to_ocr(lb: &LayoutBox) -> OcrLayoutBox {
         x2: lb.xmax(), y2: lb.ymax(),
         reading_order: lb.reading_order,
     }
-}
-
-fn blocks_and_words(
-    src: &[TextBlockWithLayout],
-) -> (Vec<OcrBlock>, Vec<OcrWord>) {
-    let mut blocks = Vec::with_capacity(src.len());
-    let mut words  = Vec::new();
-
-    for blk in src {
-        let layout_idx = blk.layout_index.map(|i| i as i32).unwrap_or(-1);
-        let (x1, y1, x2, y2) = aabb(&blk.block.box_points);
-
-        blocks.push(OcrBlock {
-            text:       blk.block.text.clone(),
-            x1, y1, x2, y2,
-            confidence: blk.block.text_score,
-            layout_idx,
-        });
-
-        if blk.block.words.is_empty() {
-            words.push(OcrWord {
-                text: blk.block.text.clone(),
-                x1, y1, x2, y2,
-                confidence: blk.block.text_score,
-                layout_idx,
-            });
-        } else {
-            for w in &blk.block.words {
-                let (wx1, wy1, wx2, wy2) = aabb(&w.box_points);
-                words.push(OcrWord {
-                    text: w.text.clone(),
-                    x1: wx1, y1: wy1, x2: wx2, y2: wy2,
-                    confidence: w.score,
-                    layout_idx,
-                });
-            }
-        }
-    }
-
-    (blocks, words)
 }

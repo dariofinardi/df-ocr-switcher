@@ -13,8 +13,11 @@ use ppocr_rs::{
 };
 use tesseract5_rs::{BoundingBox, Ocr5Engine, OcrOptions as TessOpts};
 
-use crate::engine::{OcrBlock, OcrLayoutBox, OcrPageResult, OcrWord};
-use crate::error::{Error, Result};
+use crate::engine::{
+    assemble_in_reading_order, OcrLayoutBox, OcrPageResult,
+    RecognizedLine, RecognizedWord,
+};
+use crate::error::Result;
 
 use super::OcrEngine;
 
@@ -88,7 +91,7 @@ impl TesseractEngine {
 impl OcrEngine for TesseractEngine {
     fn process_page(&mut self, img: &RgbImage, layout: &mut LayoutAnalyzer) -> Result<OcrPageResult> {
         // ── Step 1: orientamento (ppocr-rs DocOrientationClassifier) ──────
-        let (page_angle, upright) = if let Some(clf) = &self.ori {
+        let (page_angle, upright) = if let Some(clf) = self.ori.as_mut() {
             let (orient, _) = clf.classify(img)?;
             let deg = orient.degrees();
             let rot = rotate_upright(img, orient);
@@ -110,34 +113,31 @@ impl OcrEngine for TesseractEngine {
             3, (w * 3) as i32,
         )?;
 
-        // ── Step 4: assembly blocks + words ───────────────────────────────
+        // ── Step 4: assegnazione al layout + ordine di lettura ────────────
+        //
+        // Prima qui c'era un'assegnazione locale (containment + box più
+        // vicino) che però **non riordinava**: i blocchi uscivano
+        // nell'ordine in cui Tesseract li aveva incontrati, che su una
+        // pagina a due colonne significa alternare una riga a sinistra e
+        // una a destra. Ora si passa dall'assemblaggio condiviso, lo stesso
+        // che usa il canale PP-OCR: l'ordine di lettura è quello del
+        // modello di layout, e dentro ogni regione l'XY-Cut separa le
+        // colonne invece di interlacciarle.
         let hierarchy = out.hierarchy.unwrap_or_default();
-        let mut blocks = Vec::new();
-        let mut words  = Vec::new();
-
-        for line in hierarchy.iter_lines() {
-            let (x1, y1, x2, y2) = bbox_to_aabb(&line.bbox);
-            let cx = (x1 + x2) / 2;
-            let cy = (y1 + y2) / 2;
-            let layout_idx = assign_layout_idx(cx, cy, &layout_boxes_raw);
-
-            blocks.push(OcrBlock {
+        let lines: Vec<RecognizedLine> = hierarchy.iter_lines()
+            .map(|line| RecognizedLine {
                 text:       line.text.clone(),
-                x1, y1, x2, y2,
+                bbox:       to_core_bbox(&line.bbox),
                 confidence: line.confidence,
-                layout_idx,
-            });
+                words: line.words.iter().map(|w| RecognizedWord {
+                    text:       w.text.clone(),
+                    bbox:       to_core_bbox(&w.bbox),
+                    confidence: w.confidence,
+                }).collect(),
+            })
+            .collect();
 
-            for w_item in &line.words {
-                let (wx1, wy1, wx2, wy2) = bbox_to_aabb(&w_item.bbox);
-                words.push(OcrWord {
-                    text:       w_item.text.clone(),
-                    x1: wx1, y1: wy1, x2: wx2, y2: wy2,
-                    confidence: w_item.confidence,
-                    layout_idx,
-                });
-            }
-        }
+        let (blocks, words) = assemble_in_reading_order(lines, &layout_boxes_raw);
 
         Ok(OcrPageResult {
             page_angle, page_width: w, page_height: h,
@@ -158,13 +158,10 @@ fn rotate_upright(img: &RgbImage, orient: DocOrientation) -> RgbImage {
     }
 }
 
-fn bbox_to_aabb(b: &BoundingBox) -> (u32, u32, u32, u32) {
-    (
-        b.left.max(0) as u32,
-        b.top.max(0) as u32,
-        b.right.max(0) as u32,
-        b.bottom.max(0) as u32,
-    )
+/// BoundingBox di tesseract5-rs -> BoundingBox del nucleo puro, che e' il
+/// tipo su cui operano gli algoritmi condivisi di lettura.
+fn to_core_bbox(b: &BoundingBox) -> ppocr_rs::core::BoundingBox {
+    ppocr_rs::core::BoundingBox::from_lrtb(b.left, b.top, b.right, b.bottom)
 }
 
 fn lb_to_ocr(lb: &LayoutBox) -> OcrLayoutBox {
@@ -175,22 +172,4 @@ fn lb_to_ocr(lb: &LayoutBox) -> OcrLayoutBox {
         x2: lb.xmax(), y2: lb.ymax(),
         reading_order: lb.reading_order,
     }
-}
-
-/// Assegna l'indice layout al centroide del testo.
-/// Cerca prima containment esatto, poi fallback al layout box più vicino.
-fn assign_layout_idx(cx: u32, cy: u32, layout_boxes: &[LayoutBox]) -> i32 {
-    // containment
-    if let Some(i) = layout_boxes.iter().position(|lb| lb.contains(cx, cy)) {
-        return i as i32;
-    }
-    // nearest
-    layout_boxes.iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| {
-            a.distance_to(cx, cy).partial_cmp(&b.distance_to(cx, cy))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .map(|(i, _)| i as i32)
-        .unwrap_or(-1)
 }
