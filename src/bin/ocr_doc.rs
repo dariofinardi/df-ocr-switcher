@@ -131,7 +131,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => {
             let ori_model  = std::env::var("PPOCR_ORI_MODEL").ok().map(PathBuf::from);
-            let ocr_models = ocr_models_from_env();
+            let ocr_models = ocr_models_from_env(&tier_str);
             let tbl_models = if enable_tables { table_models_from_env(table_dir.as_deref()) } else { None };
             let engine = PpOcrEngine::new(PpOcrEngineConfig {
                 tier,
@@ -169,16 +169,40 @@ fn layout_model_path() -> PathBuf {
     PathBuf::from(base).join("layout").join("PP-DocLayoutV3.onnx")
 }
 
-/// Legge i path det/rec/dict da PPOCR_MODELS_DIR/latin/ se la var è impostata.
-/// Ritorna None se PPOCR_MODELS_DIR non è settata (ModelHub fallback).
-fn ocr_models_from_env() -> Option<OcrModelPaths> {
-    let base = std::env::var("PPOCR_MODELS_DIR").ok()?;
-    let latin = PathBuf::from(base).join("latin");
+/// Risolve i modelli OCR da PPOCR_MODELS_DIR, preferendo PP-OCRv6.
+///
+/// Prima cercava SOLO latin/, cioè il vecchio v5: con la variabile
+/// impostata il tier richiesto da riga di comando veniva ignorato in
+/// silenzio e si misurava un modello diverso da quello dichiarato. Ora
+/// l'ordine è v6/<tier>/ → latin/ (ripiego per installazioni vecchie),
+/// e il cls viene da cls/ se presente.
+fn ocr_models_from_env(tier: &str) -> Option<OcrModelPaths> {
+    let base = PathBuf::from(std::env::var("PPOCR_MODELS_DIR").ok()?);
+
+    let cls = {
+        let c = base.join("cls").join("ch_ppocr_mobile_v2.0_cls_infer.onnx");
+        c.exists().then_some(c)
+    };
+
+    let v6 = base.join("v6").join(tier);
+    if v6.join("det.onnx").exists() && v6.join("rec.onnx").exists()
+        && v6.join("dict.txt").exists()
+    {
+        return Some(OcrModelPaths {
+            det:  v6.join("det.onnx"),
+            rec:  v6.join("rec.onnx"),
+            dict: v6.join("dict.txt"),
+            cls,
+        });
+    }
+
+    let latin = base.join("latin");
     let det  = latin.join("det.onnx");
     let rec  = latin.join("rec_latin.onnx");
     let dict = latin.join("dict_latin.txt");
     if det.exists() && rec.exists() && dict.exists() {
-        Some(OcrModelPaths { det, rec, dict })
+        eprintln!("[ocr-doc] v6/{tier} non trovato: uso il v5 latin di ripiego");
+        Some(OcrModelPaths { det, rec, dict, cls })
     } else {
         None
     }

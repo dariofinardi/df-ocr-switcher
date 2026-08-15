@@ -32,6 +32,9 @@ pub struct OcrModelPaths {
     pub det:  PathBuf,
     pub rec:  PathBuf,
     pub dict: PathBuf,
+    /// Classificatore di orientamento per riga (0°/180°). Senza, le righe
+    /// verticali ruotate dal crop restano capovolte una volta su due.
+    pub cls:  Option<PathBuf>,
 }
 
 /// Path espliciti per il modello table structure (SLANeXt wired/wireless o SLANet_plus).
@@ -99,6 +102,9 @@ pub struct PpOcrEngine {
     ori:         Option<DocOrientationClassifier>,
     table_rec:   Option<TableStructureRecognizer>,
     formula_rec: Option<FormulaRecognizer>,
+    /// Il classificatore per riga è caricato: si può chiedere a
+    /// detect_with_layout di correggere le righe capovolte.
+    has_cls:     bool,
 }
 
 impl PpOcrEngine {
@@ -111,20 +117,42 @@ impl PpOcrEngine {
         let hub = ModelHub::with_default_cache()?;
 
         // ── Modelli OCR ───────────────────────────────────────────────────
-        let (det, rec, dict) = if let Some(p) = cfg.ocr_models {
-            (p.det, p.rec, p.dict)
+        let (det, rec, dict, cls) = if let Some(p) = cfg.ocr_models {
+            (p.det, p.rec, p.dict, p.cls)
         } else {
             let paths = hub.ensure(cfg.tier)?;
-            (paths.det_onnx, paths.rec_onnx, paths.dict_txt)
+            (paths.det_onnx, paths.rec_onnx, paths.dict_txt, None)
         };
 
+        // Il cls per riga non è un optional qualunque: il crop dei box
+        // verticali ruota di 90° i ritagli alti-e-stretti, ma il verso è
+        // indovinato — una volta su due il testo esce capovolto di 180°,
+        // e senza cls resta capovolto. È il motivo per cui la barra
+        // laterale dell'articolo arXiv usciva come "A2G2 [2'S5] I1161…".
         let mut ocr = OcrLite::new();
-        ocr.init_models_no_angle(
-            det.to_str().ok_or_else(|| Error::Other("det path non UTF-8".into()))?,
-            rec.to_str().ok_or_else(|| Error::Other("rec path non UTF-8".into()))?,
-            dict.to_str().ok_or_else(|| Error::Other("dict path non UTF-8".into()))?,
-            cfg.num_threads,
-        )?;
+        let has_cls = match &cls {
+            Some(c) if c.exists() => {
+                ocr.init_models_with_dict(
+                    det.to_str().ok_or_else(|| Error::Other("det path non UTF-8".into()))?,
+                    c.to_str().ok_or_else(|| Error::Other("cls path non UTF-8".into()))?,
+                    rec.to_str().ok_or_else(|| Error::Other("rec path non UTF-8".into()))?,
+                    dict.to_str().ok_or_else(|| Error::Other("dict path non UTF-8".into()))?,
+                    cfg.num_threads,
+                )?;
+                true
+            }
+            _ => {
+                ocr.init_models_no_angle(
+                    det.to_str().ok_or_else(|| Error::Other("det path non UTF-8".into()))?,
+                    rec.to_str().ok_or_else(|| Error::Other("rec path non UTF-8".into()))?,
+                    dict.to_str().ok_or_else(|| Error::Other("dict path non UTF-8".into()))?,
+                    cfg.num_threads,
+                )?;
+                eprintln!("[df-ocr-switcher] cls per riga assente: le righe \
+                           verticali possono uscire capovolte");
+                false
+            }
+        };
 
         // ── Modello orientamento (opzionale — fallisce silenziosamente) ──────
         let ori = if let Some(ori_path) = cfg.ori_model {
@@ -175,7 +203,7 @@ impl PpOcrEngine {
             }
         };
 
-        Ok(Self { ocr, ori, table_rec, formula_rec })
+        Ok(Self { ocr, ori, table_rec, formula_rec, has_cls })
     }
 }
 
@@ -198,10 +226,12 @@ impl OcrEngine for PpOcrEngine {
             use_doc_orientation: false,
             ..OcrOptions::default()
         };
+        // do_angle segue il cls: chiederlo senza il modello caricato non
+        // avrebbe senso. most_angle=true come nel canale di produzione.
         let result = self.ocr.detect_with_layout(
             &upright, layout,
             10, 960, 0.6, 0.3, 1.6,
-            false, false,
+            self.has_cls, self.has_cls,
             opts,
         )?;
 
