@@ -10,7 +10,8 @@
 //!   - `Table`    → GFM table da `result.tables` se disponibile, altrimenti testo OCR
 //!   - `Equation` → `$$latex$$` da `result.formulas` se disponibile, altrimenti testo OCR
 //!   - `Figure`   → `![figure]()`
-//!   - `Header`/`Footer` → skip (non contribuiscono al testo principale)
+//!   - `Header`/`Footer` → citazione `> ` (MAI scartati: è lì che vivono
+//!     i dati identificativi — vedi il commento nel match)
 //! - I blocchi "orfani" (layout_idx == -1) sono emessi per ultimi come testo
 //!   semplice, ordinati per Y.
 

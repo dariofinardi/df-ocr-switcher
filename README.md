@@ -37,7 +37,19 @@ Every page goes through the same five stages, whichever engine is selected:
 ```
 
 Stage ② runs **before** ③ on purpose: the layout describes the page, and
-the recognizer only has to read it.
+the recognizer only has to read it. The PaddleOCR channel also runs the
+per-line orientation classifier (cls), so 180°-flipped crops are righted
+before recognition. The default recognition models are **PP-OCRv6
+medium** (`v6/medium/`), with the older latin models as a declared
+fallback.
+
+In the Tesseract channel, stage ③ recognises **inside the layout
+regions**: each region is cropped (with a small margin) and read with
+`--psm 6` — a crop is a uniform block, not a full page. A full-page
+recovery pass (`--psm 3`) then picks up whatever fell outside every
+region, and a content-based redundancy check keeps only the genuinely
+new words — the layout can fail to classify a zone, but the text read
+there is never thrown away.
 
 ### What the shared assembly guarantees
 
@@ -58,6 +70,13 @@ the engines inherit rather than implement:
 3. **Words stay positioned.** Each word carries its box on the page and
    the `layout_idx` of its line, so a consumer can highlight a single word
    and know whether it sits in a title, a paragraph or a table.
+
+In the Markdown output, `Header`/`Footer` regions are emitted as `>`
+blockquotes, **never skipped**: on real documents those regions are
+exactly where identifying data lives (hospital name, record IDs, contact
+lines), and dropping them means nobody downstream will ever inspect that
+text. Lines within a region join with newlines, not spaces, so a form
+label on the next physical line never glues onto the value above it.
 
 ### Writing another engine
 
@@ -171,9 +190,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let engine = PpOcrEngine::new(PpOcrEngineConfig {
         ocr_models: Some(OcrModelPaths {
-            det:  models.join("latin/det.onnx"),
-            rec:  models.join("latin/rec_latin.onnx"),
-            dict: models.join("latin/dict_latin.txt"),
+            det:  models.join("v6/medium/det.onnx"),
+            rec:  models.join("v6/medium/rec.onnx"),
+            dict: models.join("v6/medium/dict.txt"),
+            // Per-line orientation classifier; None disables the step.
+            cls:  Some(models.join("cls/ch_ppocr_mobile_v2.0_cls_infer.onnx")),
         }),
         ..PpOcrEngineConfig::default()
     })?;
@@ -199,9 +220,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let engine = PpOcrEngine::new(PpOcrEngineConfig {
         ocr_models: Some(OcrModelPaths {
-            det:  models.join("latin/det.onnx"),
-            rec:  models.join("latin/rec_latin.onnx"),
-            dict: models.join("latin/dict_latin.txt"),
+            det:  models.join("v6/medium/det.onnx"),
+            rec:  models.join("v6/medium/rec.onnx"),
+            dict: models.join("v6/medium/dict.txt"),
+            cls:  Some(models.join("cls/ch_ppocr_mobile_v2.0_cls_infer.onnx")),
         }),
         enable_tables: true,
         table_models: Some(TableModelPaths {
@@ -290,7 +312,7 @@ ocr-doc document.tiff --tables --output result.md
 | Variable | Description |
 |----------|-------------|
 | `ORT_DYLIB_PATH` | Path to `onnxruntime.dll` / `libonnxruntime.so` (**required**) |
-| `PPOCR_MODELS_DIR` | Base dir for models (`layout/`, `latin/`, `table/`) |
+| `PPOCR_MODELS_DIR` | Base dir for models (`layout/`, `v6/<tier>/`, `cls/`, `table/`; `latin/` as fallback) |
 | `PPOCR_LAYOUT_MODEL` | Override PP-DocLayoutV3.onnx path |
 | `TESSDATA_PREFIX` | tessdata directory (Tesseract engine) |
 
