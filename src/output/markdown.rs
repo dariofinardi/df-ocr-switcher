@@ -124,7 +124,16 @@ pub fn to_markdown(pages: &[OcrPageResult]) -> String {
 // ─── Helper ──────────────────────────────────────────────────────────────────
 
 fn concat_blocks(blocks: &[&OcrBlock]) -> String {
-    blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join(" ")
+    // Le righe di una regione si uniscono con NEWLINE, non con spazio.
+    //
+    // Non e' una scelta estetica: unendo con lo spazio, l'etichetta del
+    // modulo sulla riga successiva si incolla al valore della precedente
+    // ("Dr.ssa Laura Conti" + "Data Ricovero:" -> una riga sola) e le
+    // regole NER a valle, che si fermano correttamente a fine riga,
+    // catturavano "Laura Conti Data Ricovero" come persona. Il newline
+    // conserva il confine di riga che l'OCR aveva trovato; in Markdown e'
+    // un soft-break, quindi il paragrafo resta un paragrafo.
+    blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n")
 }
 
 fn push_text(out: &mut String, text: &str) {
