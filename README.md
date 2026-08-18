@@ -26,6 +26,8 @@ PaddleOCR path.
 
 ## Pipeline
 
+![OCR pipeline](docs/pipeline-ocr.svg)
+
 Every page goes through the same five stages, whichever engine is selected:
 
 ```
