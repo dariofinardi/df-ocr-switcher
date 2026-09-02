@@ -33,7 +33,10 @@ serde      = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 # ─── Engine Tesseract (opt-in: --features tesseract-engine) ──────────────────
-tesseract5-rs = { version = "0.1.4", path = "../df-Tesseract/tesseract5-rs", optional = true }
+# Registry (fonte unica): pdf-extractor-2-md, integrato in Edge, dipende
+# dallo stesso crate — un secondo path per lo stesso nome+versione
+# renderebbe il grafo irrisolvibile.
+tesseract5-rs = { version = "0.1.4", optional = true }
 
 # ─── Output PDF searchable (opt-in) ──────────────────────────────────────────
 # Feature: searchable-pdf.  Aggiunge text layer invisibile sopra le pagine.
